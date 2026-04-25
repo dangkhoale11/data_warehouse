@@ -1,0 +1,3 @@
+drop_feature,keep_feature,pair_correlation,drop_feature_abs_label_correlation,keep_feature_abs_label_correlation
+cast_jaccard,cast_overlap_count,0.983,0.18827836280568544,0.2033946788039774
+genre_overlap_count,genre_jaccard,0.892,0.596468843996975,0.6004187398538272

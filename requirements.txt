@@ -1,0 +1,17 @@
+numpy
+pandas
+matplotlib
+scikit-learn==1.6.1
+xgboost
+sentence-transformers
+transformers
+torch
+datasets
+accelerate
+requests
+streamlit==1.56.0
+jupyter
+ipykernel
+joblib
+pyarrow
+pypdf

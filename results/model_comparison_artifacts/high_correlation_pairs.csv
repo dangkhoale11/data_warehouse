@@ -1,0 +1,3 @@
+feature_left,feature_right,correlation,abs_correlation
+cast_overlap_count,cast_jaccard,0.983,0.983
+genre_overlap_count,genre_jaccard,0.892,0.892

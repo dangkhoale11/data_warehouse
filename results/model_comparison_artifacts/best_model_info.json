@@ -1,0 +1,12 @@
+{
+  "best_model_family": "random_forest",
+  "best_model_val_macro_f1": 0.8205834524910982,
+  "best_model_selected_threshold": 0.37999999999999995,
+  "class_id_to_name": {
+    "0": "negative",
+    "1": "positive"
+  },
+  "ignored_label_ids": [
+    2
+  ]
+}

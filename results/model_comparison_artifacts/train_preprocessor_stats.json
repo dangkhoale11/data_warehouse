@@ -1,0 +1,61 @@
+{
+  "fill_values": {
+    "cosine_similarity": 0.4808431416749954,
+    "diff_year": 8.0,
+    "diff_runtime": 20.0,
+    "diff_rating": 0.20000000000000018,
+    "gap_vote": 0.7881553355276374,
+    "gap_gross": 1.3371453045738342,
+    "same_director": 0.0,
+    "genre_overlap_count": 1.0,
+    "genre_jaccard": 0.25,
+    "cast_overlap_count": 0.0,
+    "cast_jaccard": 0.0
+  },
+  "linear_mean": {
+    "diff_year": 14.702699760505116,
+    "diff_runtime": 25.200304811669934,
+    "diff_rating": 0.2809383844981494,
+    "gap_vote": 0.9821976542417482,
+    "gap_gross": 1.7356943317446754,
+    "genre_overlap_count": 1.1802743305029393,
+    "cast_overlap_count": 0.10744611365120836
+  },
+  "linear_std": {
+    "diff_year": 17.05046579249741,
+    "diff_runtime": 22.506770007800633,
+    "diff_rating": 0.24525816768055128,
+    "gap_vote": 0.7784925006682406,
+    "gap_gross": 1.515544982599682,
+    "genre_overlap_count": 0.780467636080811,
+    "cast_overlap_count": 0.3846259908305209
+  },
+  "feature_columns": [
+    "cosine_similarity",
+    "diff_year",
+    "diff_runtime",
+    "diff_rating",
+    "gap_vote",
+    "gap_gross",
+    "same_director",
+    "genre_overlap_count",
+    "genre_jaccard",
+    "cast_overlap_count",
+    "cast_jaccard"
+  ],
+  "linear_model_raw_features": [
+    "cosine_similarity",
+    "same_director",
+    "genre_jaccard",
+    "cast_jaccard"
+  ],
+  "linear_model_normalized_features": [
+    "diff_year",
+    "diff_runtime",
+    "diff_rating",
+    "gap_vote",
+    "gap_gross",
+    "genre_overlap_count",
+    "cast_overlap_count"
+  ]
+}

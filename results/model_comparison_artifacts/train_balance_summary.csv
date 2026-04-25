@@ -1,0 +1,9 @@
+split,stage,class_id,class_name,count,ratio
+train,original,0,negative,2956,0.3217940344001742
+train,original,1,positive,6230,0.6782059655998258
+train,balanced,0,negative,2956,0.5
+train,balanced,1,positive,2956,0.5
+val,evaluation,0,negative,634,0.32199085830370744
+val,evaluation,1,positive,1335,0.6780091416962926
+test,evaluation,0,negative,634,0.32199085830370744
+test,evaluation,1,positive,1335,0.6780091416962926

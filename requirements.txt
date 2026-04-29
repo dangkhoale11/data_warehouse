@@ -8,7 +8,7 @@ transformers
 torch
 datasets
 accelerate
-requests
+google-genai
 streamlit==1.56.0
 jupyter
 ipykernel

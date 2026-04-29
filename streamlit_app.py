@@ -17,6 +17,7 @@ from ranker_app_core import (
     get_default_model_family,
     infer_label_name,
     load_app_artifacts,
+    normalize_gemini_model_name,
     prettify_model_name,
     read_gemini_defaults,
 )
@@ -409,11 +410,11 @@ def render_sidebar(app_data: AppArtifacts) -> tuple[str, str]:
     manual_model_name = st.sidebar.text_input(
         "Gemini model",
         value=secret_model_name or DEFAULT_GEMINI_MODEL,
-        help="Mac dinh theo docs la gemini-2.0-flash.",
+        help="Mac dinh la gemini-2.5-flash. App se tu doi alias cu va tu fallback sang Flash-Lite neu model chinh bi qua tai tam thoi.",
     )
 
     resolved_api_key = manual_api_key.strip() or secret_api_key
-    resolved_model_name = manual_model_name.strip() or DEFAULT_GEMINI_MODEL
+    resolved_model_name = normalize_gemini_model_name(manual_model_name or secret_model_name or DEFAULT_GEMINI_MODEL)
 
     if resolved_api_key:
         st.sidebar.success("Gemini API key da san sang.")

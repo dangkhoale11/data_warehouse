@@ -2,21 +2,27 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
+from google import genai
+from google.genai import types
 import joblib
 import numpy as np
 import pandas as pd
-import requests
 
 
-DEFAULT_GEMINI_MODEL = "gemini-2.0-flash"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_API_VERSION = "v1"
+GEMINI_FALLBACK_MODEL = "gemini-2.5-flash-lite"
+GEMINI_MAX_RETRIES_PER_MODEL = 3
+GEMINI_RETRY_BASE_DELAY_SECONDS = 1.5
 ARTIFACT_SUBDIR = Path("results") / "model_comparison_artifacts"
 MODEL_SUBDIR = ARTIFACT_SUBDIR / "models"
 PAIR_DATASET_GLOB = "llama3_scored_pairs_training*.csv"
-REQUEST_TIMEOUT_SECONDS = 60
 
 NOTEBOOK_TABLE_FILES = {
     "leaderboard": "leaderboard_val.csv",
@@ -87,6 +93,12 @@ class AppArtifacts:
     scored_pairs: pd.DataFrame
     movie_catalog: pd.DataFrame
     anchor_catalog: pd.DataFrame
+
+
+class GeminiExplanationPayload(TypedDict):
+    pair_assessment: str
+    dominant_features: str
+    disagreement_note: str
 
 
 def prettify_model_name(model_family: str) -> str:
@@ -505,13 +517,89 @@ def infer_label_name(value: Any) -> str:
     return {0: "negative", 1: "positive", 2: "borderline"}.get(numeric_value, str(numeric_value))
 
 
+def normalize_gemini_model_name(raw_model_name: str | None) -> str:
+    candidate = (raw_model_name or "").strip()
+    if not candidate:
+        return DEFAULT_GEMINI_MODEL
+
+    normalized = re.sub(r"[\s_]+", "-", candidate.lower())
+    normalized = re.sub(r"-+", "-", normalized).strip("-")
+    alias_map = {
+        "gemini-flash-1.5": DEFAULT_GEMINI_MODEL,
+        "gemini-1.5": DEFAULT_GEMINI_MODEL,
+        "gemini-1.5-flash": DEFAULT_GEMINI_MODEL,
+        "gemini-1.5-flash-latest": DEFAULT_GEMINI_MODEL,
+        "gemini-1.5-flash-001": DEFAULT_GEMINI_MODEL,
+        "gemini-1.5-flash-002": DEFAULT_GEMINI_MODEL,
+        "gemini15flash": DEFAULT_GEMINI_MODEL,
+        "gemini15": DEFAULT_GEMINI_MODEL,
+    }
+    compact = normalized.replace("-", "")
+    return alias_map.get(normalized) or alias_map.get(compact) or normalized
+
+
 def read_gemini_defaults() -> tuple[str, str]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    model_name = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    model_name = normalize_gemini_model_name(os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL))
     return api_key, model_name
 
 
-def extract_gemini_text(response_payload: dict[str, Any]) -> str:
+def build_gemini_client(api_key: str) -> genai.Client:
+    return genai.Client(
+        api_key=api_key,
+        http_options={"api_version": GEMINI_API_VERSION},
+    )
+
+
+def build_gemini_model_candidates(model_name: str) -> list[str]:
+    candidates = [model_name]
+    if model_name != DEFAULT_GEMINI_MODEL:
+        candidates.append(DEFAULT_GEMINI_MODEL)
+    if model_name != GEMINI_FALLBACK_MODEL:
+        candidates.append(GEMINI_FALLBACK_MODEL)
+
+    unique_candidates: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        normalized_candidate = normalize_gemini_model_name(candidate)
+        if normalized_candidate not in seen:
+            seen.add(normalized_candidate)
+            unique_candidates.append(normalized_candidate)
+    return unique_candidates
+
+
+def is_retryable_gemini_error(error_message: str) -> bool:
+    normalized_message = error_message.lower()
+    retryable_markers = (
+        "429",
+        "500",
+        "503",
+        "504",
+        "resource_exhausted",
+        "internal",
+        "unavailable",
+        "deadline_exceeded",
+        "high demand",
+        "overloaded",
+        "try again later",
+    )
+    return any(marker in normalized_message for marker in retryable_markers)
+
+
+def extract_gemini_text(response_payload: Any) -> str:
+    try:
+        output_text = getattr(response_payload, "text", "")
+    except Exception:  # noqa: BLE001
+        output_text = ""
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
+
+    if hasattr(response_payload, "to_dict"):
+        response_payload = response_payload.to_dict()
+
+    if not isinstance(response_payload, dict):
+        raise RuntimeError("Gemini response did not contain text output.")
+
     candidates = response_payload.get("candidates", [])
     if not candidates:
         raise RuntimeError("Gemini response did not include any candidates.")
@@ -522,6 +610,83 @@ def extract_gemini_text(response_payload: dict[str, Any]) -> str:
     if not output_text:
         raise RuntimeError("Gemini response did not contain text output.")
     return output_text
+
+
+def normalize_explanation_section(value: Any, fallback: str) -> str:
+    if value is None:
+        return fallback
+    text = "\n".join(line.strip() for line in str(value).splitlines() if line.strip())
+    text = re.sub(r"^\s*(?:[-*]|\d+\.)\s*", "", text)
+    text = text.strip().strip("*").strip()
+    return text or fallback
+
+
+def parse_gemini_explanation_payload(response_payload: Any) -> GeminiExplanationPayload | None:
+    parsed_payload = getattr(response_payload, "parsed", None)
+    if isinstance(parsed_payload, dict):
+        return GeminiExplanationPayload(
+            pair_assessment=normalize_explanation_section(
+                parsed_payload.get("pair_assessment"),
+                "Chua co danh gia tong quan cho cap phim nay.",
+            ),
+            dominant_features=normalize_explanation_section(
+                parsed_payload.get("dominant_features"),
+                "Chua xac dinh duoc feature noi bat nhat.",
+            ),
+            disagreement_note=normalize_explanation_section(
+                parsed_payload.get("disagreement_note"),
+                "Khong co canh bao bo sung.",
+            ),
+        )
+
+    try:
+        raw_payload = json.loads(extract_gemini_text(response_payload))
+    except (TypeError, ValueError, RuntimeError):
+        return None
+    if not isinstance(raw_payload, dict):
+        return None
+
+    return GeminiExplanationPayload(
+        pair_assessment=normalize_explanation_section(
+            raw_payload.get("pair_assessment"),
+            "Chua co danh gia tong quan cho cap phim nay.",
+        ),
+        dominant_features=normalize_explanation_section(
+            raw_payload.get("dominant_features"),
+            "Chua xac dinh duoc feature noi bat nhat.",
+        ),
+        disagreement_note=normalize_explanation_section(
+            raw_payload.get("disagreement_note"),
+            "Khong co canh bao bo sung.",
+        ),
+    )
+
+
+def format_gemini_explanation_markdown(
+    payload: GeminiExplanationPayload | None,
+    fallback_text: str,
+    effective_model_name: str | None = None,
+    requested_model_name: str | None = None,
+) -> str:
+    note_lines: list[str] = []
+    if effective_model_name and requested_model_name and effective_model_name != requested_model_name:
+        note_lines.append(
+            f"> Luu y: app da tu dong chuyen tu `{requested_model_name}` sang `{effective_model_name}` do model chinh khong phan hoi on dinh."
+        )
+
+    if payload is None:
+        body = fallback_text.strip()
+        return "\n\n".join(note_lines + [body]) if note_lines else body
+
+    sections = [
+        "**Vi sao cap phim nay hop hoac khong hop**",
+        payload["pair_assessment"],
+        "**Feature anh huong manh nhat**",
+        payload["dominant_features"],
+        "**Muc do khop voi notebook labels**",
+        payload["disagreement_note"],
+    ]
+    return "\n\n".join(note_lines + sections)
 
 
 def format_movie_summary(prefix: str, row: pd.Series) -> str:
@@ -549,6 +714,8 @@ def generate_gemini_explanation(
 ) -> str:
     if not api_key.strip():
         raise ValueError("Gemini API key is missing.")
+    resolved_model_name = normalize_gemini_model_name(model_name)
+    model_candidates = build_gemini_model_candidates(resolved_model_name)
 
     feature_columns = [
         "cosine_similarity",
@@ -583,7 +750,10 @@ def generate_gemini_explanation(
 
     prompt = "\n\n".join(
         [
-            "Ban la tro ly giai thich he goi y phim. Hay tra loi bang tieng Viet, ngan gon, ro rang, khong the hien thong tin ma du lieu khong co.",
+            "Ban la tro ly giai thich he goi y phim.",
+            "Hay tra loi bang tieng Viet, ngan gon, ro rang, khong the hien thong tin ma du lieu khong co.",
+            "Tra ve JSON hop le voi dung 3 truong string: pair_assessment, dominant_features, disagreement_note.",
+            "Khong them markdown, danh sach, code fence hay bat ky van ban nao nam ngoai JSON.",
             f"Model dang duoc user chon de xep hang: {prettify_model_name(ranking_model_family)}.",
             "Thong tin phim anchor:\n" + format_movie_summary("Anchor", selected_row),
             "Thong tin phim candidate:\n" + format_movie_summary("Candidate", selected_row),
@@ -596,37 +766,57 @@ def generate_gemini_explanation(
                 f"- llama3_reason: {llama_reason}"
             ),
             (
-                "Hay viet 3 doan ngan:\n"
-                "1. Vi sao cap phim nay hop hoac khong hop.\n"
-                "2. Feature nao dang anh huong manh nhat.\n"
-                "3. Neu co bat dong giua model va nhan notebook, neu canh bao ngan gon."
+                "Noi dung cua 3 truong JSON can lan luot la:\n"
+                "- pair_assessment: vi sao cap phim nay hop hoac khong hop.\n"
+                "- dominant_features: feature nao dang anh huong manh nhat.\n"
+                "- disagreement_note: neu co bat dong giua model va nhan notebook, neu canh bao ngan gon."
             ),
         ]
     )
 
-    response = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent",
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.35,
-                "topP": 0.9,
-                "maxOutputTokens": 500,
-            },
-        },
-        timeout=REQUEST_TIMEOUT_SECONDS,
+    client = build_gemini_client(api_key)
+    attempt_errors: list[str] = []
+
+    for model_index, candidate_model in enumerate(model_candidates):
+        for attempt_number in range(1, GEMINI_MAX_RETRIES_PER_MODEL + 1):
+            try:
+                response = client.models.generate_content(
+                    model=candidate_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.35,
+                        top_p=0.9,
+                        max_output_tokens=500,
+                        response_mime_type="application/json",
+                        response_schema=GeminiExplanationPayload,
+                    ),
+                )
+                explanation_payload = parse_gemini_explanation_payload(response)
+                explanation_text = format_gemini_explanation_markdown(
+                    payload=explanation_payload,
+                    fallback_text=extract_gemini_text(response),
+                    effective_model_name=candidate_model,
+                    requested_model_name=resolved_model_name,
+                )
+                return explanation_text
+            except Exception as exc:  # noqa: BLE001
+                error_message = str(exc)
+                attempt_errors.append(f"{candidate_model} (lan {attempt_number}): {error_message}")
+
+                if "not found" in error_message.lower():
+                    break
+
+                if not is_retryable_gemini_error(error_message):
+                    raise RuntimeError(error_message) from exc
+
+                if attempt_number < GEMINI_MAX_RETRIES_PER_MODEL:
+                    time.sleep(GEMINI_RETRY_BASE_DELAY_SECONDS * (2 ** (attempt_number - 1)))
+                    continue
+                break
+
+    joined_models = ", ".join(model_candidates)
+    joined_errors = " | ".join(attempt_errors[-3:]) if attempt_errors else "Khong co thong tin chi tiet."
+    raise RuntimeError(
+        "Gemini dang qua tai tam thoi sau nhieu lan thu. "
+        f"Da thu cac model: {joined_models}. Chi tiet gan nhat: {joined_errors}"
     )
-
-    if not response.ok:
-        try:
-            error_payload = response.json()
-        except ValueError:
-            error_payload = {"error": {"message": response.text}}
-        error_message = error_payload.get("error", {}).get("message", "Unknown Gemini API error.")
-        raise RuntimeError(error_message)
-
-    return extract_gemini_text(response.json())

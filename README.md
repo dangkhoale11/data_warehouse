@@ -51,8 +51,10 @@ Create `.streamlit/secrets.toml` from `.streamlit/secrets.toml.example` or use e
 
 ```powershell
 $env:GEMINI_API_KEY="your-gemini-api-key"
-$env:GEMINI_MODEL="gemini-2.0-flash"
+$env:GEMINI_MODEL="gemini-2.5-flash"
 ```
+
+The app defaults to `gemini-2.5-flash`. Legacy inputs such as `gemini_flash 1.5` are normalized to the current supported Flash model.
 
 ## Optional Ollama setup
 
